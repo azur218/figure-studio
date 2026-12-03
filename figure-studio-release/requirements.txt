@@ -1,0 +1,14 @@
+PySide6
+numpy
+pandas
+matplotlib
+Pillow
+seaborn
+scipy
+statsmodels
+openpyxl
+xlrd
+squarify
+joypy
+pywaffle
+calmap
