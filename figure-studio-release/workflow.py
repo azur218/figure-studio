@@ -6,13 +6,16 @@ import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
 from pathlib import Path
-from importlib.metadata import version
+from importlib.metadata import version as _version
+from functools import lru_cache
+version=lru_cache(None)(_version)
 from tempfile import TemporaryDirectory
 from pprint import pformat
 from catalog import CAT, ROLES, TYPES
 from drawing import *
 ROOT=Path(__file__).resolve().parent
-THUMBS=ROOT/"gallery"
+ORIGINAL=Path('D:/AI/FigureStudio')
+THUMBS=ORIGINAL/"gallery" 
 TITLES={"SD":"样本标准差","SE":"均值标准误","95% CI":"均值 95% t 置信区间","关闭":"不显示误差"}
 DEPENDENCIES=["numpy","pandas","matplotlib","scipy","seaborn","statsmodels","squarify","openpyxl","xlrd"]
 
@@ -29,6 +32,9 @@ def mapping(spec,types):
         else:
             fields[r]=next((n for n in candidates if n not in used),"")
             used.add(fields[r])
+    if spec["id"] in ("scatter","reg") and not fields.get("y"):
+        dates=[n for n,t in types.items() if t=="日期"]
+        if len(dates)>=2: fields.update(x=dates[0],y=dates[1])
     return fields
 
 def demo_fields(spec):
@@ -38,7 +44,8 @@ def demo_fields(spec):
 
 def method(spec,o):
     k=spec["id"]
-    if k in ("band","categorical"): s="按时点或类别取算术均值；"+TITLES[o["error"]]+"；单观测无误差估计"
+    if k in ("time","multi_time") and o.get("numeric_x"): s="相同横坐标在各系列内取算术均值，按横坐标升序连线"
+    elif k in ("band","categorical"): s="按时点或类别取算术均值；"+TITLES[o["error"]]+"；单观测无误差估计"
     elif k in DIVERGE|RANK|{"slope","dumbbell","div_area","time","multi_time","peaks","dual","calendar","areas","season"}: s="同一类别或时点取算术均值"
     elif k in COMPOSITION|{"stack","pyramid"}: s="组内求和；比例以总和为分母" if k in ("waffle","pie","treemap") else "按类别或时点求和"
     elif k=="reg": s="普通最小二乘，带截距；图例显示 R²"
@@ -70,7 +77,7 @@ def source_for(spec,fields,opt,derived,path,sheet,fmt="png",sources=None):
             "\n    original_path="+repr(str(path) if path else "")+
             "\n    if a.data: df=load_table(a.data,a.sheet)\n    elif sources: df=load_sources(sources)\n    elif original_path: df=load_table(original_path,a.sheet)\n    else: df=demo_data(CONFIG['spec']['id'])"+
             "\n    mpl.rcParams.update({'font.sans-serif':['Microsoft YaHei','SimHei','Noto Sans CJK SC','DejaVu Sans'],'axes.unicode_minus':False,'pdf.fonttype':42})"+
-            "\n    fig,_=render(df,**CONFIG)\n    fig.savefig(a.output,dpi=300,facecolor='white')\n")
+            "\n    fig,_=render(df,**CONFIG)\n    fig.savefig(a.output,dpi=fig._export_dpi,facecolor='white')\n")
 
 def export_pair(path,fig,source):
     from activity import progress
@@ -78,7 +85,7 @@ def export_pair(path,fig,source):
     with TemporaryDirectory(dir=path.parent) as tmp:
         folder=Path(tmp); image=folder/path.name; code=folder/script.name
         progress("导出图片与复绘源码",0,3,path.name)
-        fig.savefig(image,dpi=300,facecolor="white")
+        fig.savefig(image,dpi=fig._export_dpi,facecolor="white")
         progress("导出图片与复绘源码",1,3,script.name)
         code.write_text(source,encoding="utf-8")
         progress("导出图片与复绘源码",2,3,"写入目标目录："+str(path.parent))
@@ -172,3 +179,4 @@ def parse_response(text,mode,types,spec=None):
     style=kw.get("style",{})
     if not isinstance(style,dict) or any(k not in ("title","xlabel","ylabel","note","identity") or type(v) is not (bool if k=="identity" else str) for k,v in style.items()): raise ValueError("绘图样式超出可用范围。")
     return p,style
+

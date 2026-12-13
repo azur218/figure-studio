@@ -7,7 +7,7 @@ import matplotlib as mpl
 from matplotlib.figure import Figure
 from matplotlib.colors import LinearSegmentedColormap
 
-PALETTES = {"海潮":["#177b79","#e18b46","#5579ac","#bd6480","#746291","#a28a44"],
+PALETTES = {"藏青":["#143d66","#287cb4","#56a19d","#d58231","#8567a4","#af5163"],"蓝橙":["#15588a","#c97020","#207c68","#934f75","#73889b"],"海潮":["#177b79","#e18b46","#5579ac","#bd6480","#746291","#a28a44"],
             "色盲友好":["#0072B2","#E69F00","#009E73","#CC79A7","#D55E00","#56B4E9"],
             "冷暖":["#405a9c","#df8657","#689e8d","#a75d72","#bda464"]}
 MATRIX = {"corr","pairs","dendro","cluster","andrews","parallel"}
@@ -16,6 +16,11 @@ RANK = {"rank_bar","dot","lollipop"}
 DIVERGE = {"div_bar","div_text","div_dot","div_lolli"}
 DISTRIB = {"jitter","strip","joy","box","box_pts","violin","categorical"}
 TIMED = {"time","peaks","acf","ccf","decompose","multi_time","dual","band","stack","areas","calendar","season"}
+
+def check_headers(row):
+    labels=[str(x).strip() for x in row.dropna() if str(x).strip()]
+    if len(labels)!=len(set(labels)):
+        raise ValueError("表头存在重复列名，请先区分同名字段。")
 
 def load_table(path, sheet=0, nrows=None):
     p = Path(path)
@@ -44,6 +49,7 @@ def load_table(path, sheet=0, nrows=None):
         preview=pd.read_excel(p,sheet_name=sheet,header=None,nrows=35)
         skip=first_header(preview)
         header=None if data_like_row(preview.iloc[skip]) else 0
+        if header==0: check_headers(preview.iloc[skip])
         df = pd.read_excel(p, sheet_name=sheet,skiprows=skip,header=header,nrows=nrows)
         if header is None: df.columns=[f"字段{i+1}" for i in range(len(df.columns))]
     elif suffix in (".json",".jsonl",".ndjson"):
@@ -78,14 +84,20 @@ def load_table(path, sheet=0, nrows=None):
                 skip=first_header(preview)
                 header=None if data_like_row(preview.iloc[skip]) else 0
                 if suffix==".txt" and len(preview)<2: raise ValueError("文本中没有可识别的数据行。")
-                df = pd.read_csv(p, encoding=enc, sep=sep,skiprows=skip,header=header,nrows=nrows)
+                if header==0: check_headers(preview.iloc[skip])
+                # skiprows counts physical lines, including blanks.
+                physical=next(i for i,line in enumerate(sample.splitlines()) if line.strip() and
+                              sum(bool(x.strip()) for x in sample.splitlines()[:i])==skip)
+                df = pd.read_csv(p, encoding=enc,sep=sep,skiprows=physical,header=header,nrows=nrows)
+                if not isinstance(df.index,pd.RangeIndex):
+                    raise ValueError("数据列比表头多，请检查分隔符、引号和表头。")
                 if header is None: df.columns=[f"字段{i+1}" for i in range(len(df.columns))]
                 break
             except UnicodeDecodeError:
                 if enc=="gb18030": raise ValueError("编码无法识别，请另存为 UTF-8 CSV。")
     else:
         raise ValueError("未识别到支持的表格格式。")
-    df.columns = df.columns.map(str)
+    df.columns = df.columns.map(lambda x:str(x).strip())
     if df.empty or not df.columns.is_unique:
         raise ValueError("数据表为空或列名重复。")
     return df
@@ -183,6 +195,9 @@ def demo_data(k):
 def default_settings(spec):
     return dict(title=spec["name"], xlabel="", ylabel="", legend=True, legend_names="", palette="海潮", color="",
                 cmap="viridis", lw=1.6, fontsize=10, width=7.2, height=4.6, limits=[None]*4,
+                font="Microsoft YaHei",frame=False,grid=False,axis_width=.8,tick_angle=0,
+                point_size={"bubble":170,"jitter":13,"strip":12,"box_pts":13,"marg_box":15,"marg_hist":15,"categorical":36}.get(spec["id"],18),alpha=1.0 if spec["id"]=="categorical" else .60 if spec["id"] in ("jitter","box_pts","bubble","marg_hist","marg_box") else .65,marker="o",line_style="-",legend_loc="best",
+                dpi=300,numeric_x=False,show_points=False,
                 note="", error="SD", period=4, bins=12, standardize=True, corr="pearson", identity=False)
 
 def is_date_column(col):
@@ -195,13 +210,29 @@ def date_pair(df,spec,fields):
     return (spec["id"] in ("scatter","reg") and
             all(fields.get(r) in df and is_date_column(df[fields[r]]) for r in ("x","y")))
 
-def prepare(df,spec,fields,derived=None):
+def parse_dates(series):
+    if pd.api.types.is_numeric_dtype(series):
+        raise ValueError("纯数字不能自动当作日期，请使用明确的年月日。")
+    if pd.api.types.is_datetime64_any_dtype(series):
+        result=series
+    else:
+        text=series.astype('string').str.strip()
+        # Do not silently infer a year, a locale, or a month/day order.
+        valid=text.str.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T].*)?$",na=False)
+        result=pd.to_datetime(text.where(valid),format="mixed",errors="coerce")
+    if not pd.api.types.is_datetime64_any_dtype(result) or result.dt.tz is not None:
+        raise ValueError("请先统一时区，使用当地日期或不含时区的时间。")
+    return result
+
+def prepare(df,spec,fields,derived=None,numeric_x=False):
     if derived:
         name,a,b = (derived[k] for k in ("name","left","right"))
         if not name.strip() or name in df or a not in df or b not in df:
             raise ValueError("派生列名称已存在、为空或缺少运算列。")
+        if a==b or is_date_column(df[a])!=is_date_column(df[b]):
+            raise ValueError("差值需选择两个不同的同类型字段。")
         if is_date_column(df[a]) and is_date_column(df[b]):
-            delta=(pd.to_datetime(df[a],errors="coerce")-pd.to_datetime(df[b],errors="coerce")).dt.total_seconds()/86400
+            delta=(parse_dates(df[a])-parse_dates(df[b])).dt.total_seconds()/86400
         else:
             delta=pd.to_numeric(df[a],errors="coerce")-pd.to_numeric(df[b],errors="coerce")
         df=df.assign(**{name:delta})
@@ -213,21 +244,25 @@ def prepare(df,spec,fields,derived=None):
                 raise ValueError("请至少选择两个不同的数值列。")
             for i,c in enumerate(val):
                 if c not in df: raise ValueError(f"缺少列：{c}")
+                if is_date_column(df[c]): raise ValueError("矩阵变量不能使用日期。")
                 data[f"v{i}"]=pd.to_numeric(df[c],errors="coerce")
         else:
             if val not in df: raise ValueError(f"未指定或缺少字段 {r}：{val}")
             col=df[val]
             if r in "xy" and date_pair(df,spec,fields):
-                col=(pd.to_datetime(col,errors="coerce")-pd.Timestamp("1970-01-01"))/pd.Timedelta(days=1)
-            elif r in "xyz": col=pd.to_numeric(col,errors="coerce")
+                col=(parse_dates(col)-pd.Timestamp("1970-01-01"))/pd.Timedelta(days=1)
+            elif r in "xyz" or (r=="t" and numeric_x):
+                if is_date_column(col): raise ValueError("日期不能直接作为数值。日期散点图请为 X、Y 同时选择日期。")
+                col=pd.to_numeric(col,errors="coerce")
             elif r=="t":
                 if pd.api.types.is_numeric_dtype(col): raise ValueError("日期列为纯数字，请转换为明确的日期格式。")
-                col=pd.to_datetime(col,errors="coerce")
+                col=parse_dates(col)
             data[r]=col
     d=pd.DataFrame(data).replace([np.inf,-np.inf],np.nan).dropna()
     if d.empty: raise ValueError("按当前字段清理缺失或无效值后，没有可用观测。")
     for r in ("g","h"):
         if r in d: d[r]=d[r].astype(str)
+    if numeric_x and fields.get("t")==fields.get("y"): raise ValueError("请为横纵轴选择不同的数值列。")
     if "h" in d and fields.get("h")==fields.get("g"): raise ValueError("分层与系列需要不同字段。")
     if "x" in d and "y" in d and fields["x"]==fields["y"]: raise ValueError("请选择两个不同的数值变量。")
     return d
@@ -240,7 +275,7 @@ def error_size(v,kind):
     from scipy.stats import t
     return t.ppf(.975,len(v)-1)*sd/math.sqrt(len(v))
 
-def distribution(ax,d,k,c,lw,err):
+def distribution(ax,d,k,c,lw,err,o):
     from scipy.stats import gaussian_kde
     rng=np.random.default_rng(71)
     groups=list(d.groupby("g",sort=False))
@@ -248,9 +283,9 @@ def distribution(ax,d,k,c,lw,err):
         v=part.y.to_numpy(); color=c[i%len(c)]
         if k in ("jitter","box_pts","strip"):
             if k=="strip":
-                ax.scatter(v,i+rng.uniform(-.13,.13,len(v)),s=12,color=color,alpha=.65)
+                ax.scatter(v,i+rng.uniform(-.13,.13,len(v)),s=o["point_size"],marker=o["marker"],color=color,alpha=o["alpha"])
             else:
-                ax.scatter(i+rng.uniform(-.14,.14,len(v)),v,s=13,color=color,alpha=.60,zorder=3)
+                ax.scatter(i+rng.uniform(-.14,.14,len(v)),v,s=o["point_size"],marker=o["marker"],color=color,alpha=o["alpha"],zorder=3)
         if k in ("box","box_pts"):
             ax.boxplot(v,positions=[i],widths=.48,patch_artist=True,manage_ticks=False,
                        boxprops=dict(facecolor=color,alpha=.48,linewidth=lw),medianprops=dict(color="#283442",linewidth=lw))
@@ -263,7 +298,7 @@ def distribution(ax,d,k,c,lw,err):
                 xx=np.linspace(d.y.min(),d.y.max(),160); yy=gaussian_kde(v)(xx)
                 ax.fill_between(xx,i,i+.85*yy/yy.max(),color=color,alpha=.75)
         elif k=="categorical":
-            ax.scatter(i,v.mean(),color=color)
+            ax.scatter(i,v.mean(),s=o["point_size"],marker=o["marker"],alpha=o["alpha"],color=color)
             delta=error_size(part.y,err)
             if np.isfinite(delta): ax.errorbar(i,v.mean(),yerr=delta,color=color,capsize=4,lw=lw)
     labels=[g for g,_ in groups]
@@ -326,6 +361,7 @@ def time_plot(fig,d,k,f,o,c):
     from statsmodels.graphics.tsaplots import plot_acf,plot_pacf
     from statsmodels.tsa.seasonal import seasonal_decompose
     lw=o["lw"]
+    line_opts=dict(linestyle=o["line_style"],marker=o["marker"] if o["show_points"] else None,markersize=math.sqrt(o["point_size"]))
     s=d.groupby("t",sort=True).y.mean(); t=s.index
     if k in ("acf","ccf","decompose"):
         if len(t)<5 or pd.infer_freq(t) is None:
@@ -354,7 +390,7 @@ def time_plot(fig,d,k,f,o,c):
         else:
             for i,h in enumerate(wide):
                 color=c[i%len(c)]
-                ax.plot(wide.index,wide[h],label=h,color=color,lw=lw)
+                ax.plot(wide.index,wide[h],label=h,color=color,lw=lw,**line_opts)
                 if k=="areas": ax.fill_between(wide.index,0,wide[h],color=color,alpha=.2)
     elif k=="calendar":
         dates=s.groupby(t.normalize()).mean(); years=sorted(dates.index.year.unique())
@@ -372,12 +408,15 @@ def time_plot(fig,d,k,f,o,c):
             v=v.groupby(v.index.month).mean(); ax.plot(v.index,v,marker=".",label=str(year),color=c[i%len(c)],lw=lw)
         ax.set_xticks(range(1,13)); ax.set_xlabel("月")
     else:
-        ax.plot(t,s,label=f["y"],color=c[0],lw=lw)
+        ax.plot(t,s,label=f["y"],color=c[0],lw=lw,**line_opts)
         if k=="peaks":
             for sign,marker,color in [(1,"^",c[1]),(-1,"v",c[2])]:
                 ix=find_peaks(sign*s.to_numpy())[0]; ax.scatter(t[ix],s.iloc[ix],marker=marker,color=color,label="峰" if sign==1 else "谷")
         elif k=="dual":
-            b=ax.twinx(); v=d.groupby("t").x.mean(); b.plot(v.index,v,color=c[1],lw=lw); b.set_ylabel(f["x"],color=c[1])
+            b=ax.twinx(); v=d.groupby("t").x.mean(); b.plot(v.index,v,color=c[1],lw=lw,label=f["x"],**line_opts); b.spines["right"].set_visible(True); b.set_ylabel(f["x"],color=c[1])
         elif k=="band":
-            e=d.groupby("t").y.apply(lambda v:error_size(v,o["error"])); ax.fill_between(t,s-e,s+e,color=c[0],alpha=.23)
+            if o["error"]!="关闭":
+                e=d.groupby("t").y.apply(lambda v:error_size(v,o["error"]))
+                ax.fill_between(t,s-e,s+e,color=c[0],alpha=.23)
     return ax
+

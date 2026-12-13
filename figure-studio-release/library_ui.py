@@ -118,7 +118,7 @@ class SourcePicker(QDialog):
 class LibraryUI:
     def init_library(self):
         self.tables={}; self.active_ids=[]; self.reviewed=None
-        self.last_folder=str(Path.home()); self.goal_at_selection=""
+        self.last_folder="D:/"; self.goal_at_selection=""
     def pick_sources(self):
         d=SourcePicker(self,self.last_folder)
         return d.paths if d.exec() else []
@@ -137,7 +137,7 @@ class LibraryUI:
         sources,issues=run_job(self,"正在本机扫描文件夹和工作表…",lambda:discover(roots,self.tables))
         if not sources:
             self.error("未找到可绘图的数据表。"+("\n"+"\n".join(issues[:5]) if issues else "")); return False
-        if self.can_call():
+        if self.can_call() and self.allow_schema():
             sources=deepcopy(sources)
             try: run_job(self,"正在按字段整理资料…",lambda:classify(sources,self.prefs["model"],self.send_body))
             except Cancelled: raise
@@ -161,7 +161,7 @@ class LibraryUI:
         self.reset_candidates(); self.active_ids=[]; self.reviewed=None; self.goal_at_selection=""
         self.df=None; self.types={}; self.path=""; self.sheet=0
         if self.spec and not self.sample:
-            self.ready=False; self.timer.stop(); self.spec=None; self.figure=None; self.source=""
+            self.ready=False; self.timer.stop(); self.invalidate(); self.active_df=None; self.table.clear(); self.spec=None; self.figure=None; self.source=""
             self.code.clear(); self.save_img.setEnabled(False); self.save_py.setEnabled(False)
             self.nav[2].setEnabled(False)
             if self.stack.currentIndex()==2: self.goto(1)
@@ -211,6 +211,8 @@ class LibraryUI:
             if not self.api_settings() or not self.can_call():
                 if fixed:self.manual_source(fixed)
                 return
+        if not self.allow_schema():
+            self.goto(1); self.error("请先核对接口并允许发送字段信息，或在图库使用本地绘图。"); return
         goal=goal or CAT[fixed]["question"]
         def work():
             model=self.prefs["model"]
@@ -253,6 +255,7 @@ class LibraryUI:
         if not ok:return False
         chosen=choices[names.index(name)]
         if chosen!=p["sources"][0]:
+            if not self.allow_schema():raise ValueError("已停止模型审查，请在图库中选用本地绘图。")
             revised={**p,"sources":[chosen]}
             run_job(self,"正在匹配绘图数据…",lambda:audit(self.tables,[revised],self.prefs["model"],self.goal_at_selection,self.send_body))
             p["sources"]=[chosen]
@@ -272,7 +275,7 @@ class LibraryUI:
         p={"id":k,"sources":self.active_ids,"fields":fields,"derived":derived,"question":CAT[k]["question"]}
         signature=self.signature(p)
         if self.reviewed==signature:return
-        if not self.can_call():return
+        if not self.can_call() or not self.allow_schema():return
         def verify():
             audit(self.tables,[p],self.prefs["model"],self.goal_at_selection or CAT[k]["question"],self.send_body)
             materialize(self.tables,p)

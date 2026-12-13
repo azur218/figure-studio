@@ -37,7 +37,19 @@ QAbstractItemView::item:selected,QMenu::item:selected {background:#185f56;color:
 QLabel,QCheckBox,QGroupBox {color:#213936;}
 QLabel#brand {color:white;}
 QToolTip {background:#fffbea;color:#172e30;border:1px solid #b8c5bc;}
-QSplitter::handle {background:#dce3de;} QStatusBar {background:#edf2ef;}
+QSplitter::handle {background:#eef3f4;width:8px;}
+QMainWindow,QWidget#page {background:#f1f5f7;}
+QFrame#rail {background:#132f45;}
+QPushButton#nav:checked {background:#245372;color:white;font-weight:600;}
+QPushButton#nav:hover {background:#21465d;} QPushButton#nav:disabled {color:#8ba1b1;}
+QLabel#heading {font-size:21px;color:#132f45;}
+QTabBar::tab {background:#e6edf1;padding:8px 13px;}
+QTabBar::tab:selected {color:#106258;background:white;border-top:2px solid #13887c;font-weight:600;}
+QPushButton#primary:hover {background:#105449;} QPushButton#primary:disabled {background:#dae2e5;color:#768689;border-color:#cbd7da;}
+QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus {border-color:#148374;}
+QHeaderView::section {background:#e5eff5;padding:5px;border:0;border-bottom:1px solid #cad8de;}
+QTableWidget {alternate-background-color:#f3f7fa;gridline-color:#e3ebef;}
+ QStatusBar {background:#edf2ef;}
 """
 def label(text,style=None,wrap=True):
     w=QLabel(text); w.setTextFormat(Qt.TextFormat.PlainText); w.setWordWrap(wrap)
@@ -76,6 +88,10 @@ class FigurePreview(QWidget):
     """Scale the rendered page uniformly; changing window size never changes the plot."""
     def __init__(self,fig):
         super().__init__()
+        if isinstance(fig,QImage):
+            self.image=fig
+            self.setMinimumSize(150,120)
+            return
         canvas=FigureCanvasAgg(fig); canvas.draw()
         width,height=canvas.get_width_height()
         self.image=QImage(canvas.buffer_rgba(),width,height,width*4,QImage.Format.Format_RGBA8888).copy()
@@ -94,7 +110,8 @@ class Gallery(QListWidget):
         n=max(1,width//231); cell=max(205,(width-2*self.spacing()*n)//n)
         for i in range(self.count()): self.item(i).setSizeHint(QSize(cell,223))
 
-class Studio(LibraryUI,QMainWindow):
+from workbench import Editor
+class Studio(Editor,LibraryUI,QMainWindow):
     def __init__(self):
         super().__init__()
         light_theme(QApplication.instance())
@@ -102,26 +119,28 @@ class Studio(LibraryUI,QMainWindow):
             font_path=Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts"/filename
             if font_path.exists(): QFontDatabase.addApplicationFont(str(font_path))
         QApplication.instance().setFont(QFont("Microsoft YaHei",10))
-        self.setWindowTitle("科研绘图助手"); self.resize(1350,845); self.setMinimumSize(940,630)
+        self.setWindowTitle("科研绘图助手"); self.setMinimumSize(940,630)
+        screen=self.screen().availableGeometry()
+        self.resize(min(1350,screen.width()-32),min(845,screen.height()-64))
         self.df=None; self.path=""; self.sheet=0; self.types={}; self.spec=None; self.derived=None
         self.figure=None; self.source=""; self.candidates=[]; self.sample=True; self.ready=False
-        self.api_path=ROOT/"settings.json"; self.prefs={"base":DEFAULT_BASE,"model":DEFAULT_MODEL}
+        self.api_path=ORIGINAL/"settings.json"; self.prefs={"base":DEFAULT_BASE,"model":DEFAULT_MODEL}
         if self.api_path.is_file():
             try:
                 saved=json.loads(self.api_path.read_text("utf8"))
                 if saved.get("base") and saved.get("model"): self.prefs={k:saved[k] for k in ("base","model")}
             except (ValueError,OSError): pass
         self.api_key=session_key(self.prefs["base"]); self.init_library()
-        main=QWidget(); self.setCentralWidget(main); row=QHBoxLayout(main); row.setContentsMargins(0,0,0,0); row.setSpacing(0)
-        rail=QFrame(); rail.setObjectName("rail"); rail.setFixedWidth(163); side=QVBoxLayout(rail); side.setContentsMargins(12,22,12,15)
-        side.addWidget(label("科研绘图助手","brand")); side.addSpacing(22); self.stack=QStackedWidget(); self.nav=[]
+        main=QWidget(); self.setCentralWidget(main); row=QVBoxLayout(main); row.setContentsMargins(0,0,0,0); row.setSpacing(0)
+        rail=QFrame(); rail.setObjectName("rail"); rail.setFixedHeight(56); side=QHBoxLayout(rail); side.setContentsMargins(16,7,16,7)
+        side.addWidget(label("科研绘图助手","brand",False)); side.addSpacing(22); self.stack=QStackedWidget(); self.nav=[]
         for i,name in enumerate(("模板图库","AI 选图","绘图编辑")):
             b=button(name,lambda i=i:self.goto(i)); b.setCheckable(True); b.setObjectName("nav"); self.nav.append(b); side.addWidget(b)
         side.addStretch()
-        for name,fn in [("模型接口",self.api_settings),("绘图环境",self.dependencies)]:
+        for name,fn in [("打开方案",self.open_plan),("批量导出",self.batch_export),("模型接口",self.api_settings),("绘图环境",self.dependencies)]:
             b=button(name,fn); b.setObjectName("nav"); side.addWidget(b)
         row.addWidget(rail); row.addWidget(self.stack,1)
-        self.timer=QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(320); self.timer.timeout.connect(self.redraw)
+        self.timer=QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(320); self.timer.timeout.connect(self.schedule)
         self.gallery_page(); self.ai_page(); self.editor_page(); self.nav[2].setEnabled(False); self.goto(0)
         self.receipts=[]; self.meter_label=button("用量与扣款",lambda:self.show_text("本次会话 · API 用量与扣款",receipt_details(self.receipts)))
         self.meter_label.setToolTip("本次启动累计。已回报 token 来自模型接口；账户净扣来自 DeepSeek 请求前后的余额差，可能包含其他程序的收支。")
@@ -137,27 +156,31 @@ class Studio(LibraryUI,QMainWindow):
         QMessageBox.warning(self,"科研绘图助手",str(msg))
     def gallery_page(self):
         w,v=page(); self.stack.addWidget(w); v.addWidget(label("科研图表库","heading"))
-        bar=QHBoxLayout(); self.search=QLineEdit(); self.search.setPlaceholderText("搜索图名或研究问题"); self.family=combo(["全部类别"]+GROUPS)
+        bar=QHBoxLayout(); self.search=QLineEdit(); self.search.setClearButtonEnabled(True); self.search.setPlaceholderText("搜索图名或研究问题"); self.family=combo(["全部类别"]+GROUPS)
         self.amount=label("","muted"); bar.addWidget(self.search,2); bar.addWidget(self.family); bar.addWidget(self.amount); v.addLayout(bar)
         self.data_info=label("当前使用示例数据","muted"); b=QHBoxLayout(); b.addWidget(self.data_info,1)
-        b.addWidget(button("导入数据",self.import_file)); b.addWidget(button("描述需求，让 AI 推荐",lambda:self.goto(1),True)); v.addLayout(b)
+        b.addWidget(button("导入数据",self.import_file,True)); b.addWidget(button("AI 推荐",lambda:self.goto(1))); v.addLayout(b)
         b.insertWidget(2,button("管理数据表",self.manage_sources))
         self.cards=Gallery(); self.cards.setViewMode(QListView.ViewMode.IconMode); self.cards.setResizeMode(QListView.ResizeMode.Adjust)
         self.cards.setMovement(QListView.Movement.Static); self.cards.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.cards.setSpacing(7); self.cards.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         v.addWidget(self.cards,1); self.search.textChanged.connect(self.fill_gallery); self.family.currentTextChanged.connect(self.fill_gallery); self.fill_gallery()
     def fill_gallery(self):
+        aliases={"time":"折线图 趋势图","multi_time":"多组折线图 分组折线图","bar":"柱状图 条形图","categorical":"误差棒 均值","box_pts":"箱线图 散点","reg":"拟合 回归 1:1 验证","corr":"相关性 热力图"}
         self.cards.clear(); text=self.search.text().strip().lower(); group=self.family.currentText()
         for k,s in CAT.items():
-            if group!="全部类别" and group!=s["family"] or text not in (s["name"]+s["question"]+k).lower(): continue
+            if group!="全部类别" and group!=s["family"] or text not in (s["name"]+s["question"]+k+aliases.get(k,"")).lower(): continue
             item=QListWidgetItem(); item.setSizeHint(QSize(225,223)); self.cards.addItem(item)
             card=QFrame(); card.setObjectName("card"); v=QVBoxLayout(card); v.setContentsMargins(10,5,10,8); v.setSpacing(2)
             v.addWidget(preview_image(k,197,97)); v.addWidget(label(s["family"]+" · 示例数据","muted"))
             v.addWidget(label(s["name"],"section")); v.addWidget(label(s["question"])); v.addStretch()
-            v.addWidget(button("查看模板",lambda k=k:self.detail(k)))
+            actions=QHBoxLayout()
+            actions.addWidget(button("查看模板",lambda k=k:self.detail(k)))
+            actions.addWidget(button("本地绘图",lambda k=k:self.local_chart(k)))
+            v.addLayout(actions)
             card.mouseReleaseEvent=lambda event,k=k:self.detail(k) if event.button()==Qt.MouseButton.LeftButton else None
             self.cards.setItemWidget(item,card)
-        self.amount.setText(f"{self.cards.count()} / 50 张")
+        self.amount.setText(f"{self.cards.count()} / {len(CAT)} 张" if self.cards.count() else "无匹配，试试清空搜索或选择全部类别")
     def detail(self,k):
         spec=CAT[k]; dlg=QDialog(self); dlg.setWindowTitle(spec["name"]); dlg.resize(600,460); v=QVBoxLayout(dlg)
         v.addWidget(label(spec["name"],"heading")); v.addWidget(label(spec["question"]))
@@ -170,11 +193,11 @@ class Studio(LibraryUI,QMainWindow):
         def actual():
             dlg.accept()
             self.route(k)
-        row.addWidget(button("用我的数据绘图",actual,True))
+        row.addWidget(button("AI 匹配字段",actual))
         def offline():
             dlg.accept()
-            if self.tables or self.import_file():self.manual_source(k)
-        row.addWidget(button("手动选表",offline)); dlg.exec()
+            self.local_chart(k)
+        row.addWidget(button("本地绘图",offline,True)); dlg.exec()
     def import_file(self):
         paths=self.pick_sources()
         if not paths: return False
@@ -191,17 +214,47 @@ class Studio(LibraryUI,QMainWindow):
             table.setCellWidget(i,1,t); table.setItem(i,2,QTableWidgetItem(str(df[name].isna().sum())))
         b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); b.accepted.connect(d.accept); b.rejected.connect(d.reject); v.addWidget(b)
         return {n:t.currentText() for n,t in rows.items()} if d.exec() else None
+    def change_source(self):
+        k=self.spec["id"]
+        if not self.tables:
+            self.local_chart(k);return
+        choices=["导入新表…"]+[f"{i+1}. {t.label}" for i,t in enumerate(self.tables.values())]
+        choice,ok=QInputDialog.getItem(self,"换数据","选择来源",choices,0,False)
+        if not ok:return
+        if choice==choices[0]:
+            previous=set(self.tables)
+            if not self.import_file():return
+            added=list(self.tables.keys()-previous)
+            if len(added)!=1:
+                self.local_chart(k);return
+            t=self.tables[added[0]]
+        else:t=list(self.tables.values())[choices.index(choice)-1]
+        try:
+            frame=self.read_one(t)
+            self.reviewed=None
+            self.select_active([t.key],frame)
+            self.open_editor(k,False)
+        except Exception as exc:self.error(exc)
+
     def edit_types(self):
-        if self.df is None: self.import_file(); return
         types=self.schema_dialog(self.df,self.types)
-        if types is not None:
-            self.types=types; self.reset_candidates()
-            if self.spec and not self.sample: self.open_editor(self.spec["id"],False)
-            self.goto(1)
+        if types is None or self.types==types:return
+        try:options=self.options()
+        except ValueError as exc:self.error(exc);return
+        self.types=types
+        for key in self.active_ids:
+            self.tables[key].types=dict(types)
+            self.tables[key].topic=""
+        self.reviewed=None
+        self.reset_candidates()
+        self.open_editor(self.spec["id"],False,self.fields(),self.derived,options)
+
     def ai_page(self):
-        w,v=page(); self.stack.addWidget(w); v.addWidget(label("描述你的研究问题","heading"))
-        bar=QHBoxLayout(); self.ai_data=label("尚未导入数据","muted"); bar.addWidget(self.ai_data,1); bar.addWidget(button("导入数据",self.import_file)); bar.addWidget(button("管理数据表",self.manage_sources)); v.addLayout(bar)
-        self.goal=QPlainTextEdit(); self.goal.setPlaceholderText("例如：我想知道模拟和实测相差多少，哪个生育阶段偏差最大？"); self.goal.setMaximumHeight(68); v.addWidget(self.goal)
+        w,v=page(); self.stack.addWidget(w); v.setSpacing(6)
+        bar=QHBoxLayout(); bar.addWidget(label("研究问题","heading",False)); self.ai_data=label("尚未导入数据","muted"); bar.addWidget(self.ai_data,1); bar.addWidget(button("导入数据",self.import_file)); bar.addWidget(button("管理数据表",self.manage_sources)); v.addLayout(bar)
+        self.cloud_ok=QCheckBox("本次会话允许模型接口在导入、推荐与导出核查时接收表名、字段和需求，可能产生费用")
+        v.addWidget(self.cloud_ok)
+        self.goal=QPlainTextEdit(); self.goal.setPlaceholderText("例如：我想知道模拟和实测相差多少，哪个生育阶段偏差最大？"); self.goal.setMaximumHeight(54); v.addWidget(self.goal)
         row=QHBoxLayout(); row.addWidget(label("AI 按需求和字段结构选表；原始记录和文件路径保留在本机。","muted"),1)
         row.addWidget(button("推荐图表",lambda:self.model_request("recommend"),True)); v.addLayout(row)
         line=QHBoxLayout(); self.reply_info=label("","section",False); line.addWidget(self.reply_info,1)
@@ -232,9 +285,11 @@ class Studio(LibraryUI,QMainWindow):
         if d.exec():
             if not url.text().strip() or not model.text().strip():
                 self.error("请填写服务地址与模型名称。"); return False
+            self.cloud_ok.setChecked(False)
             self.prefs={"base":url.text().strip(),"model":model.text().strip()}
             self.api_key=key.text().strip() or session_key(self.prefs["base"])
-            self.api_path.write_text(json.dumps(self.prefs,ensure_ascii=False),encoding="utf8")
+            try:self.api_path.write_text(json.dumps(self.prefs,ensure_ascii=False),encoding="utf8")
+            except OSError:self.statusBar().showMessage("接口设置仅本次会话有效，原设置目录不可写。")
             return True
         return False
     def send_body(self,body):
@@ -317,42 +372,91 @@ class Studio(LibraryUI,QMainWindow):
     def formula(d): return f"{d['name']} ＝ {d['left']} − {d['right']}（正值表示前者更大）"
 
     def editor_page(self):
-        w,v=page(); self.stack.addWidget(w); self.editor_title=label("绘图编辑","heading"); v.addWidget(self.editor_title)
-        row=QHBoxLayout(); self.current_data=label("","muted"); row.addWidget(self.current_data,1)
-        def change_data():
-            k=self.spec["id"]
-            if self.import_file():self.route(k)
-        row.addWidget(button("换数据",change_data)); row.addWidget(button("AI 生成初稿",lambda:self.model_request("draft"))); v.addLayout(row)
+        w,v=page(); self.stack.addWidget(w)
+        row=QHBoxLayout()
+        self.editor_title=label("绘图编辑","heading",False)
+        row.addWidget(self.editor_title)
+        self.current_data=label("","muted")
+        row.addWidget(self.current_data,1)
+        self.undo_btn=button("撤销",lambda:self.step(-1))
+        self.redo_btn=button("重做",lambda:self.step(1))
+        self.undo_btn.setToolTip("Ctrl+Z")
+        self.redo_btn.setToolTip("Ctrl+Y")
+        for b in [self.undo_btn,self.redo_btn,button("重置参数",lambda:self.style_action("重置")),
+                  button("换数据",self.change_source),
+                  button("AI 初稿",lambda:self.model_request("draft"))]:row.addWidget(b)
+        v.addLayout(row)
         split=QSplitter(Qt.Orientation.Horizontal); v.addWidget(split,1)
         self.viewer=QTabWidget(); preview=QWidget(); self.preview_box=QVBoxLayout(preview); self.preview_box.setContentsMargins(3,3,3,3)
         self.viewer.addTab(preview,"预览"); src=QWidget(); vb=QVBoxLayout(src)
         self.code=QPlainTextEdit(); self.code.setReadOnly(True); self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.code.setFont(QFont("Consolas",9)); vb.addWidget(self.code); vb.addWidget(button("复制完整源码",lambda:QApplication.clipboard().setText(self.source)))
-        self.viewer.addTab(src,"完整源码"); split.addWidget(self.viewer)
-        self.controls=QWidget(); self.form=QFormLayout(self.controls); self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        a=scroll(self.controls); a.setMinimumWidth(290); split.addWidget(a); split.setStretchFactor(0,3); split.setSizes([760,335])
+        self.code.setFont(QFont("Consolas",9)); vb.addWidget(self.code)
+        self.copy_source=button("复制完整源码",lambda:QApplication.clipboard().setText(self.source))
+        vb.addWidget(self.copy_source)
+        self.table=QTableWidget()
+        self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.viewer.addTab(self.table,"原始数据")
+        self.viewer.addTab(src,"复绘源码"); split.addWidget(self.viewer)
+        self.tabs=QTabWidget(); self.forms=[]
+        for name in ("字段","样式","坐标","版面"):
+            pane=QWidget(); form=QFormLayout(pane)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            form.setContentsMargins(13,14,13,14)
+            form.setVerticalSpacing(10)
+            self.forms.append(form)
+            self.tabs.addTab(scroll(pane),name)
+        self.tabs.setMinimumWidth(310)
+        split.addWidget(self.tabs); split.setStretchFactor(0,3); split.setSizes([900,352])
+        split.setChildrenCollapsible(False)
         self.stats=label("","muted"); v.addWidget(self.stats)
-        row=QHBoxLayout(); v.addLayout(row); row.addStretch(); self.save_py=button("导出 .py",lambda:self.save(True)); self.save_img=button("导出图片及源码",lambda:self.save(False),True)
-        row.addWidget(self.save_py); row.addWidget(self.save_img)
+        row=QHBoxLayout(); v.addLayout(row)
+        self.paste_btn=button("粘贴样式",lambda:self.style_action("粘贴"))
+        self.paste_btn.setEnabled(False)
+        row.addWidget(button("复制样式",lambda:self.style_action("复制")))
+        row.addWidget(self.paste_btn)
+        row.addStretch()
+        self.plan_btn=button("保存方案",self.save_plan)
+        self.save_py=button("导出 .py",lambda:self.save(True))
+        self.save_img=button("导出图片及源码",lambda:self.save(False),True)
+        for b,key in [(self.plan_btn,"Ctrl+S"),(self.save_py,"导出独立复绘脚本"),(self.save_img,"Ctrl+E · PNG / PDF / SVG")]:
+            b.setToolTip(key); row.addWidget(b)
+        self.setup_editor(w)
     def open_editor(self,k,sample,fields=None,derived=None,opts=None):
-        self.ready=False; self.timer.stop(); self.spec=CAT[k]; self.sample=sample; self.derived=derived
+        self.ready=False; self.timer.stop(); self.invalidate(); self.history=[]; self.index=-1; self.tabs.setCurrentIndex(0); self.spec=CAT[k]; self.sample=sample; self.derived=derived
         self.active_df=demo_data(k) if sample else self.df
         if self.active_df is None: self.error("请先导入数据。"); return
         self.active_types=inferred(self.active_df) if sample else dict(self.types)
         self.nav[2].setEnabled(True); self.goto(2)
-        self.current_data.setText("示例数据" if sample else self.source_caption(self.active_ids) or self.data_info.text())
+        caption="示例数据" if sample else self.source_caption(self.active_ids) or self.data_info.text()
+        self.current_data.setToolTip(caption)
+        self.current_data.setText(self.current_data.fontMetrics().elidedText(caption,Qt.TextElideMode.ElideMiddle,240))
         self.editor_title.setText(self.spec["name"]); self.viewer.setCurrentIndex(0)
-        self.build_form(fields or (demo_fields(self.spec) if sample else mapping(self.spec,self.active_types)),opts or default_settings(self.spec))
+        self.show_table()
+        self.build_form(fields or (demo_fields(self.spec) if sample else mapping(self.spec,self.active_types)),{**default_settings(self.spec),**(opts or {})})
         self.ready=True; self.redraw(initial=True)
     def build_form(self,fields,o):
-        while self.form.rowCount(): self.form.removeRow(0)
+        for form in self.forms:
+            while form.rowCount():
+                row=form.takeRow(0)
+                for item in (row.labelItem,row.fieldItem):
+                    if item and item.widget():
+                        old=item.widget()
+                        old.blockSignals(True)
+                        old.hide()
+                        old.deleteLater()
+        self.form=self.forms[0]
         self.field_widgets={}; self.opt_widgets={}; types=dict(self.active_types)
         self.form.addRow(label("字段映射","section"))
         if self.derived:
             types[self.derived["name"]]="数值"; self.form.addRow(label(self.formula(self.derived),"muted"))
+        if self.spec["id"] in ("time","multi_time"):
+            axis=QCheckBox("使用数值横轴（同一横坐标取均值）")
+            axis.setChecked(o["numeric_x"]); self.form.addRow(axis)
+            self.opt_widgets["numeric_x"]=axis; axis.toggled.connect(self.toggle_axis)
         for r in self.spec["roles"]:
-            choices=[n for n,t in types.items() if t==TYPES[r] or (self.spec["id"] in ("scatter","reg") and r in "xy" and t=="日期")]
+            choices=[n for n,t in types.items() if t==("数值" if r=="t" and o["numeric_x"] else TYPES[r]) or (self.spec["id"] in ("scatter","reg") and r in "xy" and t=="日期")]
             if r=="m":
                 w=QListWidget(); w.setMaximumHeight(110); w.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
                 for n in choices:
@@ -361,9 +465,11 @@ class Studio(LibraryUI,QMainWindow):
                 w.itemChanged.connect(self.dirty)
             else:
                 w=combo([""]+choices); w.setCurrentText(fields.get(r,"")); w.currentTextChanged.connect(self.dirty)
-            self.field_widgets[r]=w; self.form.addRow(ROLES[r],w)
+            self.field_widgets[r]=w; self.form.addRow("横轴数值" if r=="t" and o["numeric_x"] else ROLES[r],w)
         self.form.addRow(button("设置派生差值列",self.derive))
-        self.form.addRow(label("图形与文字","section"))
+        if not self.sample:
+            self.form.addRow(button("核对字段类型与缺失值",self.edit_types))
+
         def entry(key,name):
             w=QLineEdit(o[key]); self.opt_widgets[key]=w; self.form.addRow(name,w); w.textChanged.connect(self.dirty)
         def choice(key,name,items):
@@ -375,10 +481,34 @@ class Studio(LibraryUI,QMainWindow):
             if isinstance(w,QDoubleSpinBox): w.setSingleStep(.2)
             self.opt_widgets[key]=w; self.form.addRow(name,w); w.valueChanged.connect(self.dirty)
         k=self.spec["id"]
-        for key,name in [("title","标题"),("xlabel","X 轴"),("ylabel","Y 轴"),("note","图注")]: entry(key,name)
-        check("legend","显示图例"); entry("legend_names","图例名（以 | 分隔）")
-        choice("palette","学术色板",list(PALETTES)); self.color=o["color"]
-        self.color_btn=button(self.color or "选择主色",self.pick_color); self.form.addRow("自定义颜色",self.color_btn)
+        self.form=self.forms[3]
+        self.form.addRow(label("标题与标注","section"))
+        entry("title","标题"); entry("note","图注")
+        self.form.addRow(label("可在文字中使用数学表达式，例如 $R^2$。","muted"))
+        check("legend","显示图例"); entry("legend_names","图例名（用 | 分隔）")
+        choice("legend_loc","图例位置",["best","upper right","upper left","lower right","lower left","center right","center left"])
+        self.form.addRow(label("输出尺寸","section"))
+        number("width","图宽（英寸）",2,18); number("height","图高（英寸）",2,18)
+        number("dpi","分辨率（dpi）",72,1200)
+        output=label("","muted")
+        def pixels():
+            width,height,dpi=[self.opt_widgets[key].value() for key in ("width","height","dpi")]
+            output.setText(f"PNG 约 {round(width*dpi)} × {round(height*dpi)} px")
+        for key in ("width","height","dpi"):self.opt_widgets[key].valueChanged.connect(pixels)
+        pixels();self.form.addRow(output)
+        self.form=self.forms[1]
+        self.form.addRow(label("快速套用","section"))
+        self.form.addRow(button("论文单栏",lambda:self.style_action("论文")),button("汇报 PPT",lambda:self.style_action("汇报")))
+        self.form.addRow(label("颜色与字体","section"))
+        palette=choice("palette","学术色板",list(PALETTES)); self.color=o["color"]
+        swatches=QLabel();swatches.setFixedHeight(15); self.form.addRow("",swatches)
+        def refresh(name):
+            colors=PALETTES[name]
+            stops=", ".join(f"stop:{(i+dx)/len(colors):.5f} {c}" for i,c in enumerate(colors) for dx in (0,.999))
+            swatches.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"+stops+");")
+        palette.currentTextChanged.connect(refresh); refresh(o["palette"])
+        self.color_btn=button(self.color or "选择主色",self.pick_color)
+        self.form.addRow(self.color_btn,button("恢复色板主色",self.reset_color))
         cm=choice("cmap","连续色图",["viridis","plasma","inferno","cividis","coolwarm","RdBu_r","rainbow"])
         gradient=QLabel(); gradient.setFixedHeight(12); self.form.addRow("",gradient)
         def grad(name):
@@ -386,19 +516,42 @@ class Studio(LibraryUI,QMainWindow):
             stops=", ".join(f"stop:{i/6:.3f} {c}" for i,c in enumerate(colors))
             gradient.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"+stops+");")
         grad(cm.currentText()); cm.currentTextChanged.connect(grad)
-        w=QSlider(Qt.Orientation.Horizontal); w.setRange(2,60); w.setValue(round(o["lw"]*10))
-        self.opt_widgets["lw"]=w; w.valueChanged.connect(self.dirty); self.form.addRow("线宽（0.2–6 pt）",w)
-        number("fontsize","字号（pt）",6,28); number("width","图宽（英寸）",2,18); number("height","图高（英寸）",2,18)
+        if k not in ("corr","cluster","count","calendar"):
+            self.form.setRowVisible(cm,False);self.form.setRowVisible(gradient,False)
+        choice("font","字体",["Microsoft YaHei","SimHei","SimSun","Arial","Times New Roman","DejaVu Sans"])
+        number("fontsize","字号（pt）",6,28)
+        if k in ("reg","time","multi_time","peaks","dual","band"):
+            choice("line_style","线型",["-","--","-.",":"])
+        if k in ("time","multi_time","dual","band","peaks"):check("show_points","标记数据点")
+        if k in ("scatter","reg","marg_box","marg_hist","jitter","strip","box_pts","categorical","count","bubble","time","multi_time","dual","band","peaks"):
+            choice("marker","点形状",["o","s","^","v","D","P","X"])
+            number("point_size","点面积（pt²）",1,500)
+            if k not in ("time","multi_time","dual","band","peaks","count"):
+                number("alpha","不透明度",.05,1.)
+                self.opt_widgets["alpha"].setSingleStep(.05)
+        if k in ("scatter","reg","count","bubble","div_lolli","lollipop","div_area","slope","dumbbell","density","hist_kde","box","box_pts","andrews","parallel","categorical","decompose","multi_time","season","time","peaks","dual","band"):
+            number("lw","线宽（pt）",.2,6.)
+        self.form=self.forms[2]
+        self.form.addRow(label("轴标题与刻度","section"))
+        entry("xlabel","X 轴"); entry("ylabel","Y 轴")
+        check("grid","水平网格线"); check("frame","四边细框")
+        number("axis_width","轴宽（pt）",.1,3.)
+        number("tick_angle","X 刻度旋转（°）",-90,90)
+        self.form.addRow(label("显示范围 · 留空自动计算","section"))
         self.limits=[]
         for n,value in zip(("X 下限","X 上限","Y 下限","Y 上限"),o["limits"]):
             w=QLineEdit("" if value is None else str(value)); w.setPlaceholderText("自动"); w.textChanged.connect(self.dirty)
             self.limits.append(w); self.form.addRow(n,w)
+        self.form=self.forms[0]
+        self.form.addRow(label("图表说明","section"))
         if k in ("band","categorical"): choice("error","误差范围",list(TITLES))
         if k=="decompose": number("period","季节周期",2,366)
         if k in ("hist","hist_kde","marg_hist","pairs"): number("bins","直方图区间数",2,150)
         if k in ("cluster","dendro"): check("standardize","聚类前按列标准化")
         if k=="corr": choice("corr","相关系数",["pearson","spearman","kendall"])
         if k in ("scatter","reg","bubble","count"): check("identity","显示 1:1 参考线")
+        self.form.addRow(label(self.spec["question"],"muted"))
+        self.form.addRow(label("在「版面」修改标题、图例与导出尺寸。","muted"))
         self.base_options=dict(o)
     def pick_color(self):
         c=QColorDialog.getColor(QColor(self.color or "#177b79"),self,"图形主色")
@@ -417,7 +570,8 @@ class Studio(LibraryUI,QMainWindow):
             if not item["name"] or item["name"] in self.active_types or item["left"]==item["right"] or self.active_types[item["left"]]!=self.active_types[item["right"]]: self.error("请指定新的列名，并选择两个不同且同类型的字段。"); return
             fields=self.fields()
             if "y" in fields: fields["y"]=item["name"]
-            self.open_editor(self.spec["id"],self.sample,fields,item,self.options())
+            try:self.restore(fields,self.options(),item)
+            except ValueError as exc:self.error(exc)
     def fields(self):
         return {r:([w.item(i).text() for i in range(w.count()) if w.item(i).checkState()==CHECK.Checked] if r=="m" else w.currentText()) for r,w in self.field_widgets.items()}
     def options(self):
@@ -429,44 +583,23 @@ class Studio(LibraryUI,QMainWindow):
             elif isinstance(w,QSlider): val=w.value()/10
             else: val=w.value()
             o[k]=val
-        o["color"]=self.color; o["limits"]=[float(w.text()) if w.text().strip() else None for w in self.limits]
+        o["color"]=self.color
+        try:o["limits"]=[float(w.text()) if w.text().strip() else None for w in self.limits]
+        except ValueError:raise ValueError("坐标上下限请填写数字，留空可自动设定。")
         if any(x is not None and not math.isfinite(x) for x in o["limits"]): raise ValueError("坐标范围需要有限数值。")
         return o
-    def dirty(self,*_):
-        if self.ready:
-            self.figure=None; self.source=""; self.save_py.setEnabled(False); self.save_img.setEnabled(False); self.code.clear(); self.timer.start()
-    def redraw(self,initial=False):
-        if not self.ready: return
-        self.timer.stop()
-        clear_layout(self.preview_box); self.figure=None; self.source=""; self.code.clear()
-        try:
-            fields=self.fields(); o=self.options()
-            def prepare_editor():
-                progress("准备编辑器预览",0,2,self.spec["name"])
-                fig,n=render(self.active_df,self.spec,fields,o,self.derived)
-                progress("准备编辑器预览",1,2,"生成独立复绘源码")
-                source=source_for(self.spec,fields,o,self.derived,"" if self.sample else self.path,self.sheet,sources=self.refs())
-                progress("准备编辑器预览",2,2,self.spec["name"])
-                return fig,n,source
-            fig,n,source=run_job(self,"准备编辑器",prepare_editor) if initial else prepare_editor()
-            self.preview_box.addWidget(FigurePreview(fig))
-            self.figure=fig; self.source=source; self.code.setPlainText(source)
-            self.stats.setText(f"有效观测 {n}/{len(self.active_df)}   ·   "+method(self.spec,o))
-        except Cancelled:
-            self.stats.setText("预览准备已中止。调整字段或参数可重新绘图。")
-        except Exception as exc:
-            self.preview_box.addWidget(label("请检查当前字段或参数","section")); self.preview_box.addWidget(label(str(exc))); self.preview_box.addStretch()
-            self.stats.setText("当前配置尚未生成结果。")
-        self.save_img.setEnabled(self.figure is not None); self.save_py.setEnabled(bool(self.source))
     def save(self,only_code):
         if not self.source or self.figure is None: return
-        name=self.spec["name"]; folder=Path(self.path).parent if self.path and not self.sample else ROOT/"exports"
-        folder.mkdir(exist_ok=True)
+        name=self.spec["name"]; folder=Path(self.path).parent if self.path and not self.sample else ORIGINAL/"exports"
+        try:folder.mkdir(exist_ok=True)
+        except OSError:folder=Path.home()
         filters="Python 源码 (*.py)" if only_code else "PNG 图片 (*.png);;PDF 矢量图 (*.pdf);;SVG 矢量图 (*.svg)"
         path,selected=QFileDialog.getSaveFileName(self,"导出",str(folder/name),filters)
         if not path: return
         ext=selected.split("*.")[-1].split(")")[0]; dest=Path(path)
-        if not dest.suffix: dest=dest.with_suffix("."+ext)
+        if not dest.suffix:
+            dest=dest.with_suffix("."+ext)
+            if dest.exists() and QMessageBox.question(self,"替换文件",f"{dest.name} 已存在，是否覆盖？")!=QMessageBox.StandardButton.Yes:return
         if dest.suffix.lower() not in ((".py",) if only_code else (".png",".pdf",".svg")): self.error("请使用所选图片或源码的扩展名。"); return
         try:
             self.review_mapping(self.spec["id"],self.fields(),self.derived)
@@ -491,3 +624,5 @@ class Studio(LibraryUI,QMainWindow):
             proc.exec(); job.waitForFinished(-1)
             if job.exitCode(): self.error("安装失败，请检查网络。")
             else: self.statusBar().showMessage("依赖已安装。")
+
+
